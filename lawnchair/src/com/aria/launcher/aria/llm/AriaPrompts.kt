@@ -401,6 +401,26 @@ object AriaPrompts {
             ),
         ),
         ToolDefinition(
+            name = "move_workspace_folder",
+            description = "Move an existing home-screen folder to a free cell. Use list_workspace_folders first to get folder_id and current screen_id/cell coordinates. screen_id must be an existing workspace screen ID; cell_x and cell_y are zero-based.",
+            inputSchema = mapOf(
+                "properties" to buildJsonObject {
+                    putJsonObject("folder_id") { put("type", "integer") }
+                    putJsonObject("screen_id") { put("type", "integer") }
+                    putJsonObject("cell_x") { put("type", "integer") }
+                    putJsonObject("cell_y") { put("type", "integer") }
+                },
+                "required" to kotlinx.serialization.json.JsonArray(
+                    listOf(
+                        JsonPrimitive("folder_id"),
+                        JsonPrimitive("screen_id"),
+                        JsonPrimitive("cell_x"),
+                        JsonPrimitive("cell_y"),
+                    ),
+                ),
+            ),
+        ),
+        ToolDefinition(
             name = "get_weather",
             description = "Get the current weather snapshot for the user's location " +
                 "(temperature, conditions, wind). Use for any direct weather question.",
@@ -482,7 +502,7 @@ object AriaPrompts {
         "calendar" to listOf("get_calendar_events", "create_event"),
         "web" to listOf("fetch_url", "search_web"),
         "apps" to listOf("open_app", "list_apps"),
-        "launcher" to listOf("get_workspace_grid", "set_workspace_grid", "create_workspace_folder", "list_workspace_folders", "rename_workspace_folder"),
+        "launcher" to listOf("get_workspace_grid", "set_workspace_grid", "create_workspace_folder", "list_workspace_folders", "rename_workspace_folder", "move_workspace_folder"),
         "memory" to listOf("remember", "forget"),
         "media" to listOf("play_music"),
         "utility" to listOf(
@@ -518,7 +538,7 @@ object AriaPrompts {
         - calendar: reading or creating calendar events
         - web: fetching a URL or searching the web
         - apps: opening or listing installed apps
-        - launcher: reading or changing the home-screen grid, creating and renaming home-screen folders
+        - launcher: reading or changing the home-screen grid, creating, renaming and moving home-screen folders
         - memory: remembering or forgetting facts about the user
         - media: playing music
         - utility: reminders, timers, weather, location, directions, camera, sharing
