@@ -778,12 +778,16 @@ class ToolExecutor(
                 synchronized(dataModel) {
                     val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
                     if (folder != null) {
-                        val occupied = dataModel.itemsIdMap.any { item ->
-                            item.id != folderId &&
+                        var occupied = false
+                        dataModel.itemsIdMap.forEach { item ->
+                            if (item.id != folderId &&
                                 item.container == LauncherSettings.Favorites.CONTAINER_DESKTOP &&
                                 item.screenId == screenId &&
                                 item.cellX == cellX &&
                                 item.cellY == cellY
+                            ) {
+                                occupied = true
+                            }
                         }
                         if (occupied) {
                             result = "That workspace cell is already occupied."
