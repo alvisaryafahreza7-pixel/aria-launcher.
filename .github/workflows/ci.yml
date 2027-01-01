@@ -2,6 +2,10 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches:
+      - aria-dev
+      - agent-launcher-controls
   workflow_dispatch:
 
 jobs:
@@ -39,7 +43,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - run: ./gradlew spotlessCheck
 
-  # Status check required by branch protection rules.
   final-status:
     needs:
       - build-debug-apk
@@ -50,7 +53,7 @@ jobs:
       - name: Check
         run: |
           results=$(tr -d '\n' <<< '${{ toJSON(needs.*.result) }}')
-          if ! grep -q -v -E '(failure|cancelled)' <<< "$results"; then
+          if grep -qE '(failure|cancelled)' <<< "$results"; then
             echo "One or more required jobs failed"
             exit 1
           fi

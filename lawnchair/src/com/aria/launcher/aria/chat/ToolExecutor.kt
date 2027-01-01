@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.LauncherApps
+import android.os.UserHandle
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -19,6 +21,12 @@ import com.aria.launcher.aria.data.InsertResult
 import com.aria.launcher.aria.data.LocationProvider
 import com.aria.launcher.aria.data.MemoryRepository
 import com.aria.launcher.aria.data.UserMemory
+import app.lawnchair.preferences.PreferenceManager
+import app.lawnchair.deck.AddFoldersWithItemsTask
+import com.android.launcher3.model.data.AppInfo
+import com.android.launcher3.model.data.FolderInfo
+import com.android.launcher3.LauncherAppState
+import com.android.launcher3.LauncherSettings
 import com.aria.launcher.aria.data.WeatherProvider
 import com.aria.launcher.aria.engine.AppActivityCatalog
 import com.aria.launcher.aria.engine.AppLabelResolver
@@ -27,9 +35,12 @@ import com.aria.launcher.aria.llm.ToolCall
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -84,6 +95,12 @@ class ToolExecutor(
                 "get_calendar_events" -> executeGetCalendarEvents(toolCall)
                 "get_current_location" -> executeGetCurrentLocation(toolCall)
                 "list_apps" -> executeListApps(toolCall)
+                "get_workspace_grid" -> executeGetWorkspaceGrid(toolCall)
+                "set_workspace_grid" -> executeSetWorkspaceGrid(toolCall)
+                "create_workspace_folder" -> executeCreateWorkspaceFolder(toolCall)
+                "list_workspace_folders" -> executeListWorkspaceFolders(toolCall)
+                "rename_workspace_folder" -> executeRenameWorkspaceFolder(toolCall)
+                "move_workspace_folder" -> executeMoveWorkspaceFolder(toolCall)
                 "get_weather" -> executeGetWeather(toolCall)
                 "remember" -> executeRemember(toolCall)
                 "forget" -> executeForget(toolCall)
@@ -581,6 +598,222 @@ class ToolExecutor(
             ""
         }
         return ToolResult(toolCall.id, toolCall.name, lines.joinToString("\n") + suffix + activityHint)
+    }
+
+    private fun executeGetWorkspaceGrid(toolCall: ToolCall): ToolResult {
+        return try {
+            val prefs = PreferenceManager.getInstance(context)
+            val columns = prefs.workspaceColumns.get()
+            val rows = prefs.workspaceRows.get()
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Current home-screen grid: ${columns} columns × ${rows} rows.",
+            )
+        } catch (e: Exception) {
+            ToolResult(toolCall.id, toolCall.name, "Unable to read workspace grid: ${e.message}", false)
+        }
+    }
+
+    private fun executeSetWorkspaceGrid(toolCall: ToolCall): ToolResult {
+        val columns = toolCall.arguments["columns"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "Missing or invalid columns", false)
+        val rows = toolCall.arguments["rows"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "Missing or invalid rows", false)
+        if (columns !in 3..10 || rows !in 3..10) {
+            return ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Grid values must be between 3 and 10 for both columns and rows.",
+                false,
+            )
+        }
+
+        return try {
+            val prefs = PreferenceManager.getInstance(context)
+            prefs.batchEdit {
+                prefs.workspaceColumns.set(columns)
+                prefs.workspaceRows.set(rows)
+            }
+            LauncherAppState.getIDP(context).onPreferencesChanged(context)
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Applied home-screen grid: ${columns} columns × ${rows} rows.",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update workspace grid", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to update workspace grid: ${e.message}", false)
+        }
+    }
+
+    private fun executeCreateWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val title = toolCall.arguments["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return ToolResult(toolCall.id, toolCall.name, "A non-empty folder title is required.", false)
+        val packages = toolCall.arguments["app_packages"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.distinct()
+            .orEmpty()
+        if (packages.isEmpty()) {
+            return ToolResult(toolCall.id, toolCall.name, "Provide at least one installed app package name.", false)
+        }
+
+        return try {
+            val launcherApps = context.getSystemService(LauncherApps::class.java)
+                ?: return ToolResult(toolCall.id, toolCall.name, "Launcher app service unavailable.", false)
+            val folder = FolderInfo().apply {
+                this.title = title
+                spanX = 1
+                spanY = 1
+            }
+            val missing = mutableListOf<String>()
+            packages.forEach { packageName ->
+                val activity = launcherApps.getActivityList(packageName, UserHandle.myUserHandle()).firstOrNull()
+                if (activity == null) {
+                    missing.add(packageName)
+                } else {
+                    folder.add(AppInfo(context, activity, activity.user).makeWorkspaceItem(context))
+                }
+            }
+            if (folder.contents.isEmpty()) {
+                return ToolResult(toolCall.id, toolCall.name, "No matching launchable apps were found.", false)
+            }
+            val completed = CountDownLatch(1)
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask(
+                AddFoldersWithItemsTask(listOf(folder)) { completed.countDown() },
+            )
+            if (!completed.await(5, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            }
+            val skipped = if (missing.isEmpty()) "" else " Skipped: ${missing.joinToString()}."
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Created folder '${title}' with ${folder.contents.size} app(s).$skipped",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to create folder: ${e.message}", false)
+        }
+    }
+
+    private fun executeListWorkspaceFolders(toolCall: ToolCall): ToolResult {
+        return try {
+            val model = LauncherAppState.getInstance(context).model
+            val folders = mutableListOf<String>()
+            val completed = CountDownLatch(1)
+            model.enqueueModelUpdateTask { _, dataModel, _ ->
+                synchronized(dataModel) {
+                    dataModel.itemsIdMap.forEach { item ->
+                        if (item is FolderInfo) {
+                            folders.add("id=${item.id} | title=${item.title} | apps=${item.contents.size} | screen_id=${item.screenId} | cell_x=${item.cellX} | cell_y=${item.cellY}")
+                        }
+                    }
+                }
+                completed.countDown()
+            }
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Workspace model is not ready. Open the launcher home screen and try again.", false)
+            }
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                if (folders.isEmpty()) "No home-screen folders were found."
+                else folders.joinToString("\n"),
+            )
+        } catch (e: Exception) {
+            ToolResult(toolCall.id, toolCall.name, "Unable to list folders: ${e.message}", false)
+        }
+    }
+
+    private fun executeRenameWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val folderId = toolCall.arguments["folder_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric folder_id is required.", false)
+        val title = toolCall.arguments["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return ToolResult(toolCall.id, toolCall.name, "A non-empty folder title is required.", false)
+        return try {
+            val completed = CountDownLatch(1)
+            var found = false
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask { taskController, dataModel, _ ->
+                synchronized(dataModel) {
+                    val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
+                    if (folder != null) {
+                        folder.setTitle(title, taskController.getModelWriter())
+                        found = true
+                    }
+                }
+                completed.countDown()
+            }
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            }
+            if (found) ToolResult(toolCall.id, toolCall.name, "Renamed folder to '${title}'.")
+            else ToolResult(toolCall.id, toolCall.name, "Folder id=${folderId} was not found.", false)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to rename workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to rename folder: ${e.message}", false)
+        }
+    }
+
+    private fun executeMoveWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val folderId = toolCall.arguments["folder_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric folder_id is required.", false)
+        val screenId = toolCall.arguments["screen_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric screen_id is required.", false)
+        val cellX = toolCall.arguments["cell_x"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric cell_x is required.", false)
+        val cellY = toolCall.arguments["cell_y"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric cell_y is required.", false)
+        val idp = LauncherAppState.getIDP(context)
+        if (cellX !in 0 until idp.numColumns || cellY !in 0 until idp.numRows || screenId < 0) {
+            return ToolResult(toolCall.id, toolCall.name, "The requested screen or cell is outside the current workspace grid.", false)
+        }
+
+        return try {
+            val completed = CountDownLatch(1)
+            var result = "Folder id=${folderId} was not found."
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask { taskController, dataModel, _ ->
+                synchronized(dataModel) {
+                    val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
+                    if (folder != null) {
+                        var occupied = false
+                        dataModel.itemsIdMap.forEach { item ->
+                            if (item.id != folderId &&
+                                item.container == LauncherSettings.Favorites.CONTAINER_DESKTOP &&
+                                item.screenId == screenId &&
+                                item.cellX == cellX &&
+                                item.cellY == cellY
+                            ) {
+                                occupied = true
+                            }
+                        }
+                        if (occupied) {
+                            result = "That workspace cell is already occupied."
+                        } else {
+                            taskController.getModelWriter().moveItemInDatabase(
+                                folder,
+                                LauncherSettings.Favorites.CONTAINER_DESKTOP,
+                                screenId,
+                                cellX,
+                                cellY,
+                            )
+                            result = "Moved folder '${folder.title}' to screen ${screenId}, column ${cellX}, row ${cellY}."
+                        }
+                    }
+                }
+                completed.countDown()
+            }
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            } else {
+                ToolResult(toolCall.id, toolCall.name, result, !result.startsWith("Folder id=") && result != "That workspace cell is already occupied.")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to move workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to move folder: ${e.message}", false)
+        }
     }
 
     private fun executeGetWeather(toolCall: ToolCall): ToolResult {
