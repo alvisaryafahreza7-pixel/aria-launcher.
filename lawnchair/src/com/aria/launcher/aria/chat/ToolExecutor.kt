@@ -677,14 +677,18 @@ class ToolExecutor(
             if (folder.contents.isEmpty()) {
                 return ToolResult(toolCall.id, toolCall.name, "No matching launchable apps were found.", false)
             }
+            val completed = CountDownLatch(1)
             LauncherAppState.getInstance(context).model.enqueueModelUpdateTask(
-                AddFoldersWithItemsTask(listOf(folder)),
+                AddFoldersWithItemsTask(listOf(folder)) { completed.countDown() },
             )
+            if (!completed.await(5, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            }
             val skipped = if (missing.isEmpty()) "" else " Skipped: ${missing.joinToString()}."
             ToolResult(
                 toolCall.id,
                 toolCall.name,
-                "Queued creation of folder '${title}' with ${folder.contents.size} app(s). The launcher must be active for the model task to apply.$skipped",
+                "Created folder '${title}' with ${folder.contents.size} app(s).$skipped",
             )
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create workspace folder", e)
@@ -728,19 +732,23 @@ class ToolExecutor(
             ?.takeIf { it.isNotEmpty() }
             ?: return ToolResult(toolCall.id, toolCall.name, "A non-empty folder title is required.", false)
         return try {
+            val completed = CountDownLatch(1)
+            var found = false
             LauncherAppState.getInstance(context).model.enqueueModelUpdateTask { taskController, dataModel, _ ->
                 synchronized(dataModel) {
                     val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
                     if (folder != null) {
                         folder.setTitle(title, taskController.getModelWriter())
+                        found = true
                     }
                 }
+                completed.countDown()
             }
-            ToolResult(
-                toolCall.id,
-                toolCall.name,
-                "Queued rename for folder id=${folderId} to '${title}'. The launcher must be active for the model task to apply.",
-            )
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            }
+            if (found) ToolResult(toolCall.id, toolCall.name, "Renamed folder to '${title}'.")
+            else ToolResult(toolCall.id, toolCall.name, "Folder id=${folderId} was not found.", false)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to rename workspace folder", e)
             ToolResult(toolCall.id, toolCall.name, "Unable to rename folder: ${e.message}", false)
