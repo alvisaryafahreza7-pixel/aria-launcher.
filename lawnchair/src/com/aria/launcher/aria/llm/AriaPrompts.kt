@@ -354,6 +354,53 @@ object AriaPrompts {
             ),
         ),
         ToolDefinition(
+            name = "create_workspace_folder",
+            description = "Create a folder on the launcher home screen and place the requested installed apps inside it. Supply app package names from list_apps. This creates a real home-screen folder.",
+            inputSchema = mapOf(
+                "properties" to buildJsonObject {
+                    putJsonObject("title") {
+                        put("type", "string")
+                        put("description", "Folder display name")
+                    }
+                    putJsonObject("app_packages") {
+                        put("type", "array")
+                        putJsonObject("items") { put("type", "string") }
+                        put("description", "Installed app package names to place in the folder")
+                    }
+                },
+                "required" to kotlinx.serialization.json.JsonArray(
+                    listOf(JsonPrimitive("title"), JsonPrimitive("app_packages")),
+                ),
+            ),
+        ),
+        ToolDefinition(
+            name = "list_workspace_folders",
+            description = "List folders currently on the launcher home screen with their IDs, names and app counts.",
+            inputSchema = mapOf(
+                "properties" to buildJsonObject {},
+                "required" to kotlinx.serialization.json.JsonArray(emptyList()),
+            ),
+        ),
+        ToolDefinition(
+            name = "rename_workspace_folder",
+            description = "Rename a home-screen folder by its numeric folder_id returned by list_workspace_folders.",
+            inputSchema = mapOf(
+                "properties" to buildJsonObject {
+                    putJsonObject("folder_id") {
+                        put("type", "integer")
+                        put("description", "Folder ID returned by list_workspace_folders")
+                    }
+                    putJsonObject("title") {
+                        put("type", "string")
+                        put("description", "New folder name")
+                    }
+                },
+                "required" to kotlinx.serialization.json.JsonArray(
+                    listOf(JsonPrimitive("folder_id"), JsonPrimitive("title")),
+                ),
+            ),
+        ),
+        ToolDefinition(
             name = "get_weather",
             description = "Get the current weather snapshot for the user's location " +
                 "(temperature, conditions, wind). Use for any direct weather question.",
@@ -435,7 +482,7 @@ object AriaPrompts {
         "calendar" to listOf("get_calendar_events", "create_event"),
         "web" to listOf("fetch_url", "search_web"),
         "apps" to listOf("open_app", "list_apps"),
-        "launcher" to listOf("get_workspace_grid", "set_workspace_grid"),
+        "launcher" to listOf("get_workspace_grid", "set_workspace_grid", "create_workspace_folder", "list_workspace_folders", "rename_workspace_folder"),
         "memory" to listOf("remember", "forget"),
         "media" to listOf("play_music"),
         "utility" to listOf(
@@ -471,7 +518,7 @@ object AriaPrompts {
         - calendar: reading or creating calendar events
         - web: fetching a URL or searching the web
         - apps: opening or listing installed apps
-        - launcher: reading or changing the home-screen grid
+        - launcher: reading or changing the home-screen grid, creating and renaming home-screen folders
         - memory: remembering or forgetting facts about the user
         - media: playing music
         - utility: reminders, timers, weather, location, directions, camera, sharing
