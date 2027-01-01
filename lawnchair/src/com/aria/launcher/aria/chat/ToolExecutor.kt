@@ -26,6 +26,7 @@ import app.lawnchair.deck.AddFoldersWithItemsTask
 import com.android.launcher3.model.data.AppInfo
 import com.android.launcher3.model.data.FolderInfo
 import com.android.launcher3.LauncherAppState
+import com.android.launcher3.LauncherSettings
 import com.aria.launcher.aria.data.WeatherProvider
 import com.aria.launcher.aria.engine.AppActivityCatalog
 import com.aria.launcher.aria.engine.AppLabelResolver
@@ -99,6 +100,7 @@ class ToolExecutor(
                 "create_workspace_folder" -> executeCreateWorkspaceFolder(toolCall)
                 "list_workspace_folders" -> executeListWorkspaceFolders(toolCall)
                 "rename_workspace_folder" -> executeRenameWorkspaceFolder(toolCall)
+                "move_workspace_folder" -> executeMoveWorkspaceFolder(toolCall)
                 "get_weather" -> executeGetWeather(toolCall)
                 "remember" -> executeRemember(toolCall)
                 "forget" -> executeForget(toolCall)
@@ -705,7 +707,7 @@ class ToolExecutor(
                 synchronized(dataModel) {
                     dataModel.itemsIdMap.forEach { item ->
                         if (item is FolderInfo) {
-                            folders.add("id=${item.id} | title=${item.title} | apps=${item.contents.size}")
+                            folders.add("id=${item.id} | title=${item.title} | apps=${item.contents.size} | screen_id=${item.screenId} | cell_x=${item.cellX} | cell_y=${item.cellY}")
                         }
                     }
                 }
@@ -752,6 +754,61 @@ class ToolExecutor(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to rename workspace folder", e)
             ToolResult(toolCall.id, toolCall.name, "Unable to rename folder: ${e.message}", false)
+        }
+    }
+
+    private fun executeMoveWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val folderId = toolCall.arguments["folder_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric folder_id is required.", false)
+        val screenId = toolCall.arguments["screen_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric screen_id is required.", false)
+        val cellX = toolCall.arguments["cell_x"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric cell_x is required.", false)
+        val cellY = toolCall.arguments["cell_y"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric cell_y is required.", false)
+        val idp = LauncherAppState.getIDP(context)
+        if (cellX !in 0 until idp.numColumns || cellY !in 0 until idp.numRows || screenId < 0) {
+            return ToolResult(toolCall.id, toolCall.name, "The requested screen or cell is outside the current workspace grid.", false)
+        }
+
+        return try {
+            val completed = CountDownLatch(1)
+            var result = "Folder id=${folderId} was not found."
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask { taskController, dataModel, _ ->
+                synchronized(dataModel) {
+                    val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
+                    if (folder != null) {
+                        val occupied = dataModel.itemsIdMap.any { item ->
+                            item.id != folderId &&
+                                item.container == LauncherSettings.Favorites.CONTAINER_DESKTOP &&
+                                item.screenId == screenId &&
+                                item.cellX == cellX &&
+                                item.cellY == cellY
+                        }
+                        if (occupied) {
+                            result = "That workspace cell is already occupied."
+                        } else {
+                            taskController.getModelWriter().moveItemInDatabase(
+                                folder,
+                                LauncherSettings.Favorites.CONTAINER_DESKTOP,
+                                screenId,
+                                cellX,
+                                cellY,
+                            )
+                            result = "Moved folder '${folder.title}' to screen ${screenId}, column ${cellX}, row ${cellY}."
+                        }
+                    }
+                }
+                completed.countDown()
+            }
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                ToolResult(toolCall.id, toolCall.name, "Launcher workspace is not ready; open the launcher home screen and retry.", false)
+            } else {
+                ToolResult(toolCall.id, toolCall.name, result, !result.startsWith("Folder id=") && result != "That workspace cell is already occupied.")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to move workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to move folder: ${e.message}", false)
         }
     }
 
