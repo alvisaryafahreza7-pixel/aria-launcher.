@@ -19,6 +19,8 @@ import com.aria.launcher.aria.data.InsertResult
 import com.aria.launcher.aria.data.LocationProvider
 import com.aria.launcher.aria.data.MemoryRepository
 import com.aria.launcher.aria.data.UserMemory
+import app.lawnchair.preferences.PreferenceManager
+import com.android.launcher3.LauncherAppState
 import com.aria.launcher.aria.data.WeatherProvider
 import com.aria.launcher.aria.engine.AppActivityCatalog
 import com.aria.launcher.aria.engine.AppLabelResolver
@@ -84,6 +86,8 @@ class ToolExecutor(
                 "get_calendar_events" -> executeGetCalendarEvents(toolCall)
                 "get_current_location" -> executeGetCurrentLocation(toolCall)
                 "list_apps" -> executeListApps(toolCall)
+                "get_workspace_grid" -> executeGetWorkspaceGrid(toolCall)
+                "set_workspace_grid" -> executeSetWorkspaceGrid(toolCall)
                 "get_weather" -> executeGetWeather(toolCall)
                 "remember" -> executeRemember(toolCall)
                 "forget" -> executeForget(toolCall)
@@ -581,6 +585,53 @@ class ToolExecutor(
             ""
         }
         return ToolResult(toolCall.id, toolCall.name, lines.joinToString("\n") + suffix + activityHint)
+    }
+
+    private fun executeGetWorkspaceGrid(toolCall: ToolCall): ToolResult {
+        return try {
+            val prefs = PreferenceManager.getInstance(context)
+            val columns = prefs.workspaceColumns.get()
+            val rows = prefs.workspaceRows.get()
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Current home-screen grid: ${columns} columns × ${rows} rows.",
+            )
+        } catch (e: Exception) {
+            ToolResult(toolCall.id, toolCall.name, "Unable to read workspace grid: ${e.message}", false)
+        }
+    }
+
+    private fun executeSetWorkspaceGrid(toolCall: ToolCall): ToolResult {
+        val columns = toolCall.arguments["columns"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "Missing or invalid columns", false)
+        val rows = toolCall.arguments["rows"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "Missing or invalid rows", false)
+        if (columns !in 3..10 || rows !in 3..10) {
+            return ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Grid values must be between 3 and 10 for both columns and rows.",
+                false,
+            )
+        }
+
+        return try {
+            val prefs = PreferenceManager.getInstance(context)
+            prefs.batchEdit {
+                prefs.workspaceColumns.set(columns)
+                prefs.workspaceRows.set(rows)
+            }
+            LauncherAppState.getIDP(context).onPreferencesChanged(context)
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Applied home-screen grid: ${columns} columns × ${rows} rows.",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to update workspace grid", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to update workspace grid: ${e.message}", false)
+        }
     }
 
     private fun executeGetWeather(toolCall: ToolCall): ToolResult {
