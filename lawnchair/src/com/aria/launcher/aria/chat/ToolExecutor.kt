@@ -34,6 +34,8 @@ import com.aria.launcher.aria.llm.ToolCall
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -694,6 +696,7 @@ class ToolExecutor(
         return try {
             val model = LauncherAppState.getInstance(context).model
             val folders = mutableListOf<String>()
+            val completed = CountDownLatch(1)
             model.enqueueModelUpdateTask { _, dataModel, _ ->
                 synchronized(dataModel) {
                     dataModel.itemsIdMap.forEach { item ->
@@ -702,11 +705,15 @@ class ToolExecutor(
                         }
                     }
                 }
+                completed.countDown()
+            }
+            if (!completed.await(3, TimeUnit.SECONDS)) {
+                return ToolResult(toolCall.id, toolCall.name, "Workspace model is not ready. Open the launcher home screen and try again.", false)
             }
             ToolResult(
                 toolCall.id,
                 toolCall.name,
-                if (folders.isEmpty()) "Folder listing requested. If no folders appear, make sure the launcher workspace is loaded and try again."
+                if (folders.isEmpty()) "No home-screen folders were found."
                 else folders.joinToString("\n"),
             )
         } catch (e: Exception) {
