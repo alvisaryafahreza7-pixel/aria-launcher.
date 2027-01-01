@@ -6,6 +6,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.LauncherApps
+import android.os.UserHandle
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.CalendarContract
@@ -20,6 +22,9 @@ import com.aria.launcher.aria.data.LocationProvider
 import com.aria.launcher.aria.data.MemoryRepository
 import com.aria.launcher.aria.data.UserMemory
 import app.lawnchair.preferences.PreferenceManager
+import app.lawnchair.deck.AddFoldersWithItemsTask
+import com.android.launcher3.model.data.AppInfo
+import com.android.launcher3.model.data.FolderInfo
 import com.android.launcher3.LauncherAppState
 import com.aria.launcher.aria.data.WeatherProvider
 import com.aria.launcher.aria.engine.AppActivityCatalog
@@ -32,6 +37,7 @@ import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.MediaType.Companion.toMediaType
@@ -88,6 +94,9 @@ class ToolExecutor(
                 "list_apps" -> executeListApps(toolCall)
                 "get_workspace_grid" -> executeGetWorkspaceGrid(toolCall)
                 "set_workspace_grid" -> executeSetWorkspaceGrid(toolCall)
+                "create_workspace_folder" -> executeCreateWorkspaceFolder(toolCall)
+                "list_workspace_folders" -> executeListWorkspaceFolders(toolCall)
+                "rename_workspace_folder" -> executeRenameWorkspaceFolder(toolCall)
                 "get_weather" -> executeGetWeather(toolCall)
                 "remember" -> executeRemember(toolCall)
                 "forget" -> executeForget(toolCall)
@@ -631,6 +640,103 @@ class ToolExecutor(
         } catch (e: Exception) {
             Log.e(TAG, "Failed to update workspace grid", e)
             ToolResult(toolCall.id, toolCall.name, "Unable to update workspace grid: ${e.message}", false)
+        }
+    }
+
+    private fun executeCreateWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val title = toolCall.arguments["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return ToolResult(toolCall.id, toolCall.name, "A non-empty folder title is required.", false)
+        val packages = toolCall.arguments["app_packages"]?.jsonArray
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.distinct()
+            .orEmpty()
+        if (packages.isEmpty()) {
+            return ToolResult(toolCall.id, toolCall.name, "Provide at least one installed app package name.", false)
+        }
+
+        return try {
+            val launcherApps = context.getSystemService(LauncherApps::class.java)
+                ?: return ToolResult(toolCall.id, toolCall.name, "Launcher app service unavailable.", false)
+            val folder = FolderInfo().apply {
+                this.title = title
+                spanX = 1
+                spanY = 1
+            }
+            val missing = mutableListOf<String>()
+            packages.forEach { packageName ->
+                val activity = launcherApps.getActivityList(packageName, UserHandle.myUserHandle()).firstOrNull()
+                if (activity == null) {
+                    missing.add(packageName)
+                } else {
+                    folder.add(AppInfo(context, activity, activity.user).makeWorkspaceItem(context))
+                }
+            }
+            if (folder.contents.isEmpty()) {
+                return ToolResult(toolCall.id, toolCall.name, "No matching launchable apps were found.", false)
+            }
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask(
+                AddFoldersWithItemsTask(listOf(folder)),
+            )
+            val skipped = if (missing.isEmpty()) "" else " Skipped: ${missing.joinToString()}."
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Queued creation of folder '${title}' with ${folder.contents.size} app(s). The launcher must be active for the model task to apply.$skipped",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to create workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to create folder: ${e.message}", false)
+        }
+    }
+
+    private fun executeListWorkspaceFolders(toolCall: ToolCall): ToolResult {
+        return try {
+            val model = LauncherAppState.getInstance(context).model
+            val folders = mutableListOf<String>()
+            model.enqueueModelUpdateTask { _, dataModel, _ ->
+                synchronized(dataModel) {
+                    dataModel.itemsIdMap.forEach { item ->
+                        if (item is FolderInfo) {
+                            folders.add("id=${item.id} | title=${item.title} | apps=${item.contents.size}")
+                        }
+                    }
+                }
+            }
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                if (folders.isEmpty()) "Folder listing requested. If no folders appear, make sure the launcher workspace is loaded and try again."
+                else folders.joinToString("\n"),
+            )
+        } catch (e: Exception) {
+            ToolResult(toolCall.id, toolCall.name, "Unable to list folders: ${e.message}", false)
+        }
+    }
+
+    private fun executeRenameWorkspaceFolder(toolCall: ToolCall): ToolResult {
+        val folderId = toolCall.arguments["folder_id"]?.jsonPrimitive?.intOrNull
+            ?: return ToolResult(toolCall.id, toolCall.name, "A numeric folder_id is required.", false)
+        val title = toolCall.arguments["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return ToolResult(toolCall.id, toolCall.name, "A non-empty folder title is required.", false)
+        return try {
+            LauncherAppState.getInstance(context).model.enqueueModelUpdateTask { taskController, dataModel, _ ->
+                synchronized(dataModel) {
+                    val folder = dataModel.itemsIdMap[folderId] as? FolderInfo
+                    if (folder != null) {
+                        folder.setTitle(title, taskController.getModelWriter())
+                    }
+                }
+            }
+            ToolResult(
+                toolCall.id,
+                toolCall.name,
+                "Queued rename for folder id=${folderId} to '${title}'. The launcher must be active for the model task to apply.",
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to rename workspace folder", e)
+            ToolResult(toolCall.id, toolCall.name, "Unable to rename folder: ${e.message}", false)
         }
     }
 
